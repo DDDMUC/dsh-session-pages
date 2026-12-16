@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const react = require('react')
 
     const NS = 'dsh-session-pages'
-    const VERSION = '0.5.7'
+    const VERSION = '0.5.9'
     const ROUTE_PREFIX = '/dsh-session-pages'
     const VIEW_ID = 'windows'
     const VIEW_ORDER = 30
@@ -31,8 +31,28 @@ window.__ModuleLoader__.load({
     const zh = {
       'view.windows': '窗口',
       'head.title': '{pages} 个窗口',
+      'head.titleHistory': '共 {total} 窗（本日志 {pages} 窗）',
+      'head.history': '已裁走 {n} 窗',
+      'head.historyHint': '更早的 {n} 窗在历史切片里（dsh-log-trim 裁走，窗口号沿用原编号）',
+      'history.load': '加载更早的历史窗（{n} 窗）',
+      'history.loading': '正在读取历史窗…',
+      'history.failed': '历史窗读取失败：{error}',
+      'history.slice': '历史 · 切片 {slice}',
+      'history.system': '系统提示词 {chars} 字符',
+      'history.note': '以上窗口已被 dsh-log-trim 裁出当前日志，显示的是历史切片里的摘要。',
+      'badge.labelTotal': '第 {n} 窗 / 共 {total} 窗',
+      'badge.label': '第 {n} 窗',
+      'badge.hint': '当前对话处在第 {n} 窗（按压缩切分）',
       'head.meta': '{turns} 轮 · {steps} 步 · {items} 条 · 峰值 {peak}',
       'head.trim': '累计裁掉 {windows} 窗 / {events} 条',
+      'part.system': '系统提示',
+      'part.tools': '工具声明',
+      'part.reasoning': '思维链',
+      'part.answer': '回答',
+      'part.toolCall': '工具调用',
+      'part.user': '用户消息',
+      'part.toolResult': '工具结果',
+      'part.checkpoint': '摘要',
       'head.trimNone': '未裁剪',
       'head.loading': '正在读取会话…',
       'head.failed': '读取失败：{error}',
@@ -41,6 +61,8 @@ window.__ModuleLoader__.load({
       'page.origin': '会话开头',
       'page.born': '始于 {time}',
       'page.compacted': '压缩于第 {turn} 轮',
+      'page.jump': '跳转',
+      'page.jumpHint': '把对话滚动到这一轮',
       'page.meta': '第 {from}–{to} 轮 · {steps} 次请求 · {messages} 条消息 · {tools} 次工具调用 · 峰值 {peak} token',
       'page.boundary': '本窗从这里开始 · 第 {from}–{to} 轮 · {steps} 次请求 · {messages} 条消息 · {tools} 次工具调用 · 峰值 {peak}',
       'frame.preset': '预设',
@@ -83,8 +105,28 @@ window.__ModuleLoader__.load({
     const en = {
       'view.windows': 'Windows',
       'head.title': '{pages} window(s)',
+      'head.titleHistory': '{total} window(s) total ({pages} in this log)',
+      'head.history': '{n} windows trimmed away',
+      'head.historyHint': '{n} earlier windows sit in history slices cut away by dsh-log-trim (numbering follows the original)',
+      'history.load': 'Load earlier windows ({n})',
+      'history.loading': 'Reading history…',
+      'history.failed': 'Could not read history: {error}',
+      'history.slice': 'history · slice {slice}',
+      'history.system': 'System prompt {chars} chars',
+      'history.note': 'These windows were cut out of the current log by dsh-log-trim; only their archived summaries are shown.',
+      'badge.labelTotal': 'Window {n} of {total}',
+      'badge.label': 'Window {n}',
+      'badge.hint': 'This chat is on window {n} (windows are cut at compactions)',
       'head.meta': '{turns} turns · {steps} steps · {items} items · peak {peak}',
       'head.trim': '{windows} windows / {events} events trimmed away',
+      'part.system': 'System prompt',
+      'part.tools': 'Tool schemas',
+      'part.reasoning': 'Thinking',
+      'part.answer': 'Answer',
+      'part.toolCall': 'Tool calls',
+      'part.user': 'User',
+      'part.toolResult': 'Tool results',
+      'part.checkpoint': 'Checkpoint',
       'head.trimNone': 'no trimming',
       'head.loading': 'Reading the session…',
       'head.failed': 'Read failed: {error}',
@@ -92,6 +134,8 @@ window.__ModuleLoader__.load({
       'page.title': 'Window {n}',
       'page.origin': 'session origin',
       'page.compacted': 'compacted at turn {turn}',
+      'page.jump': 'Jump',
+      'page.jumpHint': 'Scroll the chat to this turn',
       'page.meta': 'turns {from}–{to} · {steps} requests · {messages} messages · {tools} tool calls · peak {peak} tokens',
       'page.boundary': 'window starts here · turns {from}–{to} · {steps} requests · {messages} messages · {tools} tool calls · peak {peak}',
       'frame.preset': 'Preset',
@@ -141,6 +185,108 @@ window.__ModuleLoader__.load({
     }
 
     /** Local wall-clock stamp for a window's opening event. */
+
+/**
+ * Bring the chat to a turn.
+ *
+ * Each turn row carries `data-chat-turn`. When the turn is older than the loaded
+ * page the row is absent and the only way back is the "load earlier" control at
+ * the top of the message list, so click that until the row shows up.
+ */
+function jumpToChatTurn(turn, budgetMs = 30000) {
+  if (Number.isSafeInteger(turn) === false || turn < 0) return
+  // A hidden row (collapsed or virtualised away) cannot be scrolled to.
+  const rowOf = () => [...document.querySelectorAll('[data-chat-turn="' + turn + '"]')]
+    .find((row) => row.hidden === false && row.offsetParent !== null) || null
+  const scrollerOf = () => document.querySelector('[data-conversation-scroll]')
+  const land = (element) => {
+    element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    element.classList.add('dspsp-flash')
+    setTimeout(() => element.classList.remove('dspsp-flash'), 1800)
+  }
+  const loaded = rowOf()
+  if (loaded !== null) { land(loaded); return }
+
+  const scroller = scrollerOf()
+  if (scroller === null) return
+  const earlier = () => {
+    const buttons = [...scroller.querySelectorAll('button')].filter((b) => b.disabled === false)
+    const top = scroller.getBoundingClientRect().top
+    // The control sits at the head of the list; prefer one carrying its wording.
+    const wording = /加载更早|load earlier|загрузить|carregar|加载历史|載入更早/i
+    return buttons.find((b) => wording.test(b.textContent || '')) || null
+  }
+  const started = Date.now()
+  const step = () => {
+    const hit = rowOf()
+    if (hit !== null) { land(hit); return }
+    if (Date.now() - started > budgetMs) { scroller.scrollTo({ top: 0, behavior: 'smooth' }); return }
+    const button = earlier()
+    if (button !== null) button.click()
+    else scroller.scrollTo({ top: 0 })
+    setTimeout(step, 320)
+  }
+  step()
+}
+
+
+    const PART_KEYS = ['system', 'tools', 'reasoning', 'answer', 'toolCall', 'user', 'toolResult', 'checkpoint']
+    const PART_COLORS = {
+      system: '#6d7fd1',
+      tools: '#c99a3c',
+      reasoning: '#8a67c8',
+      answer: '#4f9bd8',
+      toolCall: '#33a58f',
+      user: '#5cb35c',
+      toolResult: '#8cb98a',
+      checkpoint: '#9aa0a6',
+    }
+
+    /**
+     * How one window's context splits.
+     *
+     * Same 4-characters-per-token rule as dsh-context; the total is the
+     * provider-reported peak when there is one, so only the proportions are
+     * estimated.
+     */
+    function TokenSplit(props) {
+      const t = props.t
+      const parts = props.parts
+      const total = Number(parts.total) || 0
+      if (total <= 0) return null
+      const shown = PART_KEYS.filter((key) => (Number(parts[key]) || 0) > 0)
+      // Every non-empty kind is listed, and the percentages are allocated by
+      // largest remainder so they always add up to 100 instead of drifting.
+      const exact = shown.map((key) => ({ key, share: ((Number(parts[key]) || 0) / total) * 100 }))
+      const whole = exact.map((entry) => ({ ...entry, pct: Math.floor(entry.share) }))
+      let left = 100 - whole.reduce((sum, entry) => sum + entry.pct, 0)
+      const order = whole.slice().sort((a, b) => (b.share - b.pct) - (a.share - a.pct))
+      for (let index = 0; left > 0 && order.length > 0; index += 1) {
+        order[index % order.length].pct += 1
+        left -= 1
+      }
+      const legend = whole.slice().sort((a, b) => (Number(parts[b.key]) || 0) - (Number(parts[a.key]) || 0))
+      const tip = shown.map((key) => t('part.' + key) + ' ' + formatCount(parts[key])).join(' · ')
+      return react.createElement('div', { className: 'dspsp-split' }, [
+        react.createElement('div', {
+          key: 'bar',
+          className: 'dspsp-split-bar',
+          title: tip,
+        }, shown.map((key) => react.createElement('span', {
+          key,
+          className: 'dspsp-split-seg',
+          style: { width: ((Number(parts[key]) || 0) / total) * 100 + '%', background: PART_COLORS[key] },
+        }))),
+        react.createElement('div', { key: 'legend', className: 'dspsp-split-legend' }, legend.map((entry) => (
+          react.createElement('span', { key: entry.key, className: 'dspsp-split-item' }, [
+            react.createElement('i', { key: 'c', className: 'dspsp-split-dot', style: { background: PART_COLORS[entry.key] } }),
+            t('part.' + entry.key),
+            react.createElement('b', { key: 'v' }, entry.pct + '%'),
+          ])
+        ))),
+      ])
+    }
+
     function formatTime(ms) {
       if (typeof ms !== 'number' || Number.isFinite(ms) === false) return null
       const date = new Date(ms)
@@ -170,18 +316,32 @@ window.__ModuleLoader__.load({
 /* ---- page head ---------------------------------------------------------- */
 .dspsp-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
 .dspsp-head-title{font-size:14px;line-height:22px;font-weight:600}
-.dspsp-head-meta{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.95))}
+.dspsp-head-meta{font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary,inherit)}
 .dspsp-head-trim{font-size:11px;line-height:16px;padding:0 6px;border-radius:4px;border:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,.3));color:var(--dsw-alias-label-secondary,inherit);cursor:help}
 
 /* ---- one window --------------------------------------------------------- */
 .dspsp-page{border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));border-radius:10px;background:var(--dsw-alias-bg-layer-1,transparent);overflow:hidden}
+.dspsp-badge{display:inline-flex;align-items:center;margin-left:6px}
+.dspsp-badge-text{font-size:11px;line-height:16px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.14));color:var(--dsw-alias-label-secondary,rgba(80,80,80,.9));font-variant-numeric:tabular-nums;white-space:nowrap}
+.dspsp-split{padding:2px 14px 6px}
+.dspsp-split-bar{display:flex;height:5px;border-radius:3px;overflow:hidden;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.16))}
+.dspsp-split-seg{display:block;height:100%}
+.dspsp-split-legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:5px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,rgba(60,60,60,.9))}
+.dspsp-split-item{display:inline-flex;align-items:center;gap:4px}
+.dspsp-split-dot{width:7px;height:7px;border-radius:2px;display:inline-block}
+.dspsp-split-item b{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,inherit)}
+.dspsp-page.is-history{border-left:2px dashed var(--dsw-alias-border-l3,rgba(127,127,127,.45));padding-left:10px}
 .dspsp-page.is-current{border-color:var(--dsw-alias-border-l3,rgba(127,127,127,.4))}
 .dspsp-page-head{display:flex;align-items:baseline;gap:8px;padding:10px 14px 8px;flex-wrap:wrap}
 .dspsp-page-title{font-size:14px;line-height:22px;font-weight:600}
-.dspsp-page-born{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.9));font-variant-numeric:tabular-nums}
+.dspsp-page-born{font-size:11px;line-height:16px;color:var(--dsw-alias-label-primary,inherit);font-variant-numeric:tabular-nums}
+.dspsp-jump{margin-left:2px;font-size:11px;line-height:16px;padding:0 6px;border-radius:4px;border:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,.32));background:transparent;color:var(--dsw-alias-label-secondary,rgba(80,80,80,.9));cursor:pointer}
+.dspsp-jump:hover{background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.14))}
+.dspsp-flash{animation:dspsp-flash 1.6s ease-out}
+@keyframes dspsp-flash{0%{box-shadow:0 0 0 3px var(--dsw-alias-brand-primary,rgba(64,120,255,.55))}100%{box-shadow:0 0 0 0 transparent}}
 .dspsp-tag{font-size:11px;line-height:16px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.14));color:var(--dsw-alias-state-warn-label,#8a5a00);border:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,.32))}
-.dspsp-page-origin{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.9))}
-.dspsp-page-meta{padding:2px 14px 6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.95))}
+.dspsp-page-origin{font-size:11px;line-height:16px;color:var(--dsw-alias-label-primary,inherit)}
+.dspsp-page-meta{padding:2px 14px 6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary,inherit)}
 
 /* ---- the frame: what every request carries in front --------------------- */
 .dspsp-frame{margin:8px 14px 10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.05));display:flex;flex-direction:column;gap:6px}
@@ -253,7 +413,7 @@ window.__ModuleLoader__.load({
 
 /* ---- misc --------------------------------------------------------------- */
 .dspsp-empty{padding:8px 14px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.9))}
-.dspsp-foot{padding:4px 2px 0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.8))}
+.dspsp-foot{padding:4px 2px 0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-primary,inherit)}
 `
 
     if (typeof document !== 'undefined' && document !== null) {
@@ -275,7 +435,7 @@ window.__ModuleLoader__.load({
         this.listeners = new Set()
         this.timer = null
         this.inFlight = false
-        this.state = { summary: null, failure: null, loading: true, rows: new Map() }
+        this.state = { summary: null, failure: null, loading: true, rows: new Map(), historyPages: null, historyLoading: false, historyError: null }
       }
 
       getSnapshot() {
@@ -319,6 +479,33 @@ window.__ModuleLoader__.load({
           this.publish({ failure: String((error && error.message) || error), loading: false })
         } finally {
           this.inFlight = false
+        }
+      }
+
+      async loadHistory() {
+        if (this.historyLoading === true) return
+        this.historyLoading = true
+        this.publish({ historyLoading: true, historyError: null })
+        try {
+          const response = await fetch(
+            ROUTE_PREFIX + '/history?sessionId=' + encodeURIComponent(this.sessionId),
+            { headers: { accept: 'application/json' } },
+          )
+          const body = await response.json()
+          if (response.ok === false || body.ok === false) {
+            this.historyLoading = false
+            this.publish({ historyLoading: false, historyError: String(body.error || response.status) })
+            return
+          }
+          this.historyLoading = false
+          this.publish({
+            historyLoading: false,
+            historyError: null,
+            historyPages: Array.isArray(body.pages) ? body.pages : [],
+          })
+        } catch (error) {
+          this.historyLoading = false
+          this.publish({ historyLoading: false, historyError: String((error && error.message) || error) })
         }
       }
 
@@ -401,12 +588,18 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Two components may watch one session (the page and the tab badge), so
+      // the timer is reference-counted: the first watcher starts it, the last
+      // one stops it, and neither tears the other down.
       attach() {
-        this.refresh()
-        this.timer = setInterval(() => this.refresh(), REFRESH_INTERVAL_MS)
+        this.watchers = (this.watchers || 0) + 1
+        if (this.timer === null) {
+          this.refresh()
+          this.timer = setInterval(() => this.refresh(), REFRESH_INTERVAL_MS)
+        }
         return () => {
-          if (this.timer !== null) clearInterval(this.timer)
-          this.timer = null
+          this.watchers = Math.max(0, (this.watchers || 1) - 1)
+          if (this.watchers === 0) this.detach()
         }
       }
 
@@ -414,6 +607,66 @@ window.__ModuleLoader__.load({
         if (this.timer !== null) clearInterval(this.timer)
         this.timer = null
       }
+    }
+
+
+    // --- header badge -----------------------------------------------------------
+
+    /**
+     * The session this header belongs to.
+     *
+     * `conversation.session.header.views.actions` is a root-scope slot, so the
+     * host hands it no session id. The conversation body carries
+     * `data-conversation-session`; read the nearest visible one and re-read it
+     * when the layout changes (switching sessions replaces that node).
+     */
+    function readHeaderSessionId(element) {
+      let node = element === null || element === undefined ? null : element
+      while (node !== null && node !== undefined) {
+        if (node.getAttribute !== undefined && node.getAttribute('data-conversation-session') !== null) {
+          return node.getAttribute('data-conversation-session')
+        }
+        node = node.parentElement
+      }
+      const panels = [...document.querySelectorAll('[data-conversation-session]')]
+        .filter((panel) => panel.offsetParent !== null)
+      return panels.length === 0 ? null : panels[0].getAttribute('data-conversation-session')
+    }
+
+    /** Live "which window am I in" label shown beside the view tabs. */
+    function WindowBadge(props) {
+      const t = props.t
+      const controllerFor = props.controllerFor
+      // The utilities slot is registered per session, so the host hands us the
+      // id; fall back to the DOM only when an older host passes nothing.
+      const sessionId = props.sessionId === undefined
+        ? readHeaderSessionId(document.querySelector('[data-conversation-session]'))
+        : props.sessionId
+      const controller = sessionId === null ? null : controllerFor(sessionId)
+      const empty = { summary: null, failure: null, loading: true, rows: new Map() }
+      const state = react.useSyncExternalStore(
+        (listener) => (controller === null ? () => {} : controller.subscribe(listener)),
+        () => (controller === null ? empty : controller.getSnapshot()),
+        () => (controller === null ? empty : controller.getSnapshot()),
+      )
+      react.useEffect(() => (controller === null ? undefined : controller.attach()), [controller])
+
+      const summary = state.summary
+      const totals = summary === null ? null : summary.totals
+      const total = totals === null || totals === undefined
+        ? null
+        : (totals.totalWindows === undefined ? totals.pages : totals.totalWindows)
+      const cutAway = totals === null || totals === undefined || totals.historyWindows === undefined ? 0 : totals.historyWindows
+      return react.createElement('span', { className: 'dspsp-badge' },
+        total === null || total === undefined
+          ? null
+          : react.createElement('span', {
+              className: 'dspsp-badge-text',
+              title: formatText(t('badge.hint'), { n: total }),
+            }, cutAway > 0
+              ? formatText(t('badge.labelTotal'), { n: total, total })
+              : formatText(t('badge.label'), { n: total })),
+      )
     }
 
     // --- view ------------------------------------------------------------------
@@ -448,7 +701,18 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dspsp-head' },
         react.createElement('span', { className: 'dspsp-head-title' },
-          summary === null ? t('view.windows') : formatText(t('head.title'), { pages: summary.totals.pages })),
+          summary === null
+            ? t('view.windows')
+            : (summary.totals.historyWindows > 0
+                ? formatText(t('head.titleHistory'), { total: summary.totals.totalWindows, pages: summary.totals.pages })
+                : formatText(t('head.title'), { pages: summary.totals.pages }))),
+        summary === null || summary.totals.historyWindows === undefined || summary.totals.historyWindows === 0
+          ? null
+          : react.createElement('span', {
+              key: 'history',
+              className: 'dspsp-head-trim',
+              title: formatText(t('head.historyHint'), { n: summary.totals.historyWindows }),
+            }, formatText(t('head.history'), { n: summary.totals.historyWindows })),
         summary === null
           ? null
           : react.createElement('span', { className: 'dspsp-head-meta' },
@@ -478,6 +742,31 @@ window.__ModuleLoader__.load({
       } else if (summary.pages.length === 0) {
         children.push(react.createElement('div', { key: 'empty', className: 'dspsp-note' }, t('head.empty')))
       } else {
+        const historyWindows = summary.totals.historyWindows || 0
+        if (historyWindows > 0) {
+          if (state.historyPages === null || state.historyPages === undefined) {
+            children.push(react.createElement('button', {
+              key: 'history-load',
+              className: 'dspsp-toggle',
+              onClick: () => controller.loadHistory(),
+              disabled: state.historyLoading === true,
+            }, state.historyLoading === true
+              ? t('history.loading')
+              : formatText(t('history.load'), { n: historyWindows })))
+            if (state.historyError)
+              children.push(react.createElement('div', { key: 'history-error', className: 'dspsp-note' },
+                formatText(t('history.failed'), { error: state.historyError })))
+          } else if (state.historyPages.length > 0) {
+            for (const page of state.historyPages) {
+              children.push(react.createElement(HistoryPage, {
+                key: 'hist-' + page.number + '-' + page.slice,
+                page,
+                t,
+              }))
+            }
+            children.push(react.createElement('div', { key: 'history-note', className: 'dspsp-note' }, t('history.note')))
+          }
+        }
         summary.pages.forEach((page, index) => {
           children.push(react.createElement(PageCard, {
             key: 'p' + page.index,
@@ -493,6 +782,47 @@ window.__ModuleLoader__.load({
       }
 
       return react.createElement('div', { className: 'dspsp-root', 'data-dspsp-view': VIEW_ID }, children)
+    }
+
+    /** A window cut out of the current log by dsh-log-trim: its archived summary only. */
+    function HistoryPage(props) {
+      const page = props.page
+      const t = props.t
+      const context = page.context || {}
+      const system = context.system || {}
+      const meta = formatText(t('page.meta'), {
+        from: page.turnFrom === null ? '—' : page.turnFrom,
+        to: page.turnTo === null ? '—' : page.turnTo,
+        steps: page.steps,
+        messages: page.messages,
+        tools: page.toolCalls,
+        peak: formatCount(page.peakTokens),
+      })
+      return react.createElement('section', {
+        className: 'dspsp-page is-history',
+        'data-dspsp-history': page.number,
+      }, [
+        react.createElement('div', { key: 'h', className: 'dspsp-page-head' }, [
+          react.createElement('span', { key: 't', className: 'dspsp-page-title' },
+            formatText(t('page.title'), { n: page.number })),
+          react.createElement('span', { key: 'slice', className: 'dspsp-tag' },
+            formatText(t('history.slice'), { slice: page.slice })),
+          typeof page.startTime === 'number'
+            ? react.createElement('span', { key: 'b', className: 'dspsp-page-born' },
+                formatText(t('page.born'), { time: formatTime(page.startTime) }))
+            : null,
+        ]),
+        react.createElement('div', { key: 'm', className: 'dspsp-page-meta' }, meta),
+        system.present === true
+          ? react.createElement('div', { key: 'sys', className: 'dspsp-page-meta' },
+              formatText(t('history.system'), { chars: formatCount(system.chars) }))
+          : null,
+        page.summaryChars > 0
+          ? react.createElement('details', { key: 'sum', className: 'dspsp-summary' },
+              react.createElement('summary', null, formatText(t('frame.checkpoint'), { chars: page.summaryChars })),
+              react.createElement('pre', null, page.summary))
+          : null,
+      ])
     }
 
     function FrameBlock(props) {
@@ -819,7 +1149,11 @@ window.__ModuleLoader__.load({
       const tag = page.compactionId === null
         ? react.createElement('span', { className: 'dspsp-page-origin' }, t('page.origin'))
         : react.createElement('span', { className: 'dspsp-tag' },
-            formatText(t('page.compacted'), { turn: page.turnFrom === null ? '—' : page.turnFrom }))
+            formatText(t('page.compacted'), {
+              turn: page.compactedAtTurn === undefined || page.compactedAtTurn === null
+                ? (page.turnFrom === null ? '—' : page.turnFrom)
+                : page.compactedAtTurn,
+            }))
 
       // Open/closed is local UI state; what was fetched lives in the controller,
       // so collapsing and re-opening never refetches.
@@ -855,10 +1189,24 @@ window.__ModuleLoader__.load({
         className: 'dspsp-page' + (props.isLast ? ' is-current' : ''),
         'data-dspsp-page': page.index,
       }, [
+        page.parts === undefined || page.parts === null
+          ? null
+          : react.createElement(TokenSplit, { key: 'split', t, parts: page.parts }),
         react.createElement('div', { key: 'h', className: 'dspsp-page-head' }, [
           react.createElement('span', { key: 't', className: 'dspsp-page-title' },
-            formatText(t('page.title'), { n: page.index })),
+            formatText(t('page.title'), { n: page.number === undefined ? page.index : page.number })),
           tag,
+          page.compactionId === null
+            || (page.compactedAtTurn === undefined ? page.turnFrom : page.compactedAtTurn) === null
+            ? null
+            : react.createElement('button', {
+                key: 'jump',
+                className: 'dspsp-jump',
+                title: t('page.jumpHint'),
+                onClick: () => jumpToChatTurn(page.compactedAtTurn === undefined || page.compactedAtTurn === null
+                  ? page.turnFrom
+                  : page.compactedAtTurn),
+              }, t('page.jump')),
           typeof page.startTime === 'number'
             ? react.createElement('span', {
                 key: 'b',
@@ -917,6 +1265,21 @@ window.__ModuleLoader__.load({
       return parts.filter((part) => part.length > 0).join(' · ')
     }
 
+    function registerHeaderBadge(slots, controllerFor, t) {
+      slots.inject('conversation.session.header.utilities', () =>
+        slots.register(
+          {
+            name: 'conversation.session.header.utilities',
+            id: 'session-pages-badge',
+            order: -10,
+            locale: NS,
+            inject: (sessionId) => ({ controllerFor, sessionId }),
+          },
+          WindowBadge,
+        ),
+      )
+    }
+
     function registerView(slots, controllerFor, t) {
       slots.inject('conversation.view', () =>
         slots.register(
@@ -954,8 +1317,15 @@ window.__ModuleLoader__.load({
         NS + ': per-session controllers',
       )
 
-      if (ctx.slots !== undefined && ctx.slots !== null) registerView(ctx.slots, controllerFor, t)
-      else if (typeof ctx.inject === 'function') ctx.inject(['slots'], (scope) => registerView(scope.slots, controllerFor, t))
+      if (ctx.slots !== undefined && ctx.slots !== null) {
+        registerView(ctx.slots, controllerFor, t)
+        registerHeaderBadge(ctx.slots, controllerFor, t)
+      } else if (typeof ctx.inject === 'function') {
+        ctx.inject(['slots'], (scope) => {
+          registerView(scope.slots, controllerFor, t)
+          registerHeaderBadge(scope.slots, controllerFor, t)
+        })
+      }
     }
 
     exports.apply = apply
@@ -963,7 +1333,8 @@ window.__ModuleLoader__.load({
     exports.version = VERSION
     exports.__test = {
       NS, VERSION, ROUTE_PREFIX, VIEW_ID, VIEW_ORDER,
-      formatText, formatCount, zh, en, PagesController, PagesView, PageCard, FrameBlock, ItemRow, RowsBlock, registerView,
+      formatText, formatCount, zh, en, PagesController, PagesView, PageCard, FrameBlock, ItemRow, RowsBlock, registerView, TokenSplit,
+      WindowBadge, registerHeaderBadge, readHeaderSessionId, HistoryPage,
     }
     return module.exports
   },

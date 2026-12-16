@@ -23,7 +23,7 @@
 //   * it replaces the older range and is FOLLOWED by the retained recent units.
 
 export const PLUGIN_ID = 'dsh-session-pages'
-export const VERSION = '0.5.7'
+export const VERSION = '0.5.9'
 export const ROUTE_PREFIX = '/dsh-session-pages'
 export const VIEW_ID = 'windows'
 export const VIEW_ORDER = 30
@@ -209,6 +209,25 @@ export function collapseLeadingSettingsPrefix(sorted, pages) {
   return pages.slice(1).map((page, index) => ({ ...page, index: index + 1 }))
 }
 
+
+/**
+ * The turn the model was on when a checkpoint closed a window.
+ *
+ * The checkpoint event carries no turn of its own, so read it off the last
+ * assistant message before it — that is the turn the compaction interrupted.
+ */
+export function compactionTurn(sorted, seq) {
+  for (let index = sorted.length - 1; index >= 0; index -= 1) {
+    const event = sorted[index]
+    const at = Number(event.seq) || 0
+    if (at >= seq) continue
+    if (event.type !== 'assistant/message') continue
+    const turn = Number.isSafeInteger((event.data || {}).turn) ? event.data.turn : null
+    if (turn !== null) return turn
+  }
+  return null
+}
+
 export function isHumanUserMessage(event) {
   if (event === null || typeof event !== 'object' || event.type !== 'user/message' || isCheckpoint(event)) return false
   const source = event.data === null || event.data === undefined ? undefined : event.data.source
@@ -310,6 +329,136 @@ function toolsOfHeader(event) {
     .filter((name) => name !== null)
 }
 
+
+// --- token estimation ---------------------------------------------------------
+//
+// Same fixed-density rule dsh-context uses, so the two panels agree:
+// four characters to a token, rounded up, plus four tokens of framing per entry.
+// Non-text blocks cost their JSON length, because that is what a provider sees.
+
+/** Estimated tokens for one string (0 for empty). */
+export function estimateText(text) {
+  if (typeof text !== 'string' || text.length === 0) return 0
+  return Math.ceil(text.length / 4) + 4
+}
+
+/** Estimated tokens for a block array, with 2-character joints between blocks. */
+export function estimateBlocks(blocks) {
+  if (Array.isArray(blocks) === false) return 0
+  let chars = 0
+  for (const block of blocks) {
+    const text = block !== null && typeof block === 'object' && block.type === 'text' ? block.text : undefined
+    let length
+    if (typeof text === 'string') {
+      length = text.trim().length
+    } else {
+      try {
+        const json = JSON.stringify(block)
+        length = typeof json === 'string' ? json.length : 0
+      } catch (error) {
+        length = 0
+      }
+    }
+    if (length === 0) continue
+    if (chars > 0) chars += 2
+    chars += length
+  }
+  return chars === 0 ? 0 : Math.ceil(chars / 4) + 4
+}
+
+/** Partition names, in display order. */
+export const TOKEN_PART_KEYS = ['system', 'tools', 'reasoning', 'answer', 'toolCall', 'user', 'toolResult', 'checkpoint']
+
+/** Turn raw character counts into estimated tokens. */
+export function estimateParts(chars) {
+  const parts = {}
+  for (const key of TOKEN_PART_KEYS) {
+    const value = Number(chars && chars[key]) || 0
+    parts[key] = value === 0 ? 0 : Math.ceil(value / 4) + 4
+  }
+  parts.total = TOKEN_PART_KEYS.reduce((sum, key) => sum + parts[key], 0)
+  return parts
+}
+
+
+/**
+ * Per-window token accounting.
+ *
+ * Counts characters per kind inside each window's span, estimates tokens with the
+ * same 4-characters-per-token rule dsh-context uses, then scales the split onto
+ * the provider-reported peak so the total is real and only the proportions are
+ * estimated. Works on either fold pages or projection pages.
+ */
+export function attachTokenParts(sorted, pages) {
+  if (Array.isArray(pages) === false || pages.length === 0) return
+  const spanOf = (page, index) => {
+    const from = Number(page.startSeq) || 0
+    const next = index + 1 < pages.length ? Number(pages[index + 1].startSeq) : null
+    const to = next === null ? Number.POSITIVE_INFINITY : next
+    return { from, to }
+  }
+  const charsByPage = new Map()
+  for (const page of pages) charsByPage.set(page, { system: 0, tools: 0, reasoning: 0, answer: 0, toolCall: 0, user: 0, toolResult: 0, checkpoint: 0 })
+
+  for (let index = 0; index < pages.length; index += 1) {
+    const page = pages[index]
+    const bucket = charsByPage.get(page)
+    const { from, to } = spanOf(page, index)
+    for (const event of sorted) {
+      const seq = Number(event.seq) || 0
+      if (seq < from || seq >= to) continue
+      if (event.type === 'system/message') {
+        bucket.system += textOf(messageOf(event)).length
+      } else if (event.type === 'request/header') {
+        const header = (event.data || {}).header || {}
+        if (Array.isArray(header.tools)) {
+          try {
+            const size = JSON.stringify(header.tools).length
+            if (size > bucket.tools) bucket.tools = size
+          } catch (error) { /* unmeasurable header */ }
+        }
+      } else if (event.type === 'user/message') {
+        const length = textOf(messageOf(event)).length
+        bucket[isCheckpoint(event) ? 'checkpoint' : 'user'] += length
+      } else if (event.type === 'tool/result') {
+        try {
+          const size = JSON.stringify(messageOf(event)).length
+          if (Number.isFinite(size)) bucket.toolResult += size
+        } catch (error) { /* unmeasurable result */ }
+      } else if (event.type === 'assistant/message') {
+        const blocks = messageOf(event).content
+        if (Array.isArray(blocks)) {
+          for (const block of blocks) {
+            if (block === null || typeof block !== 'object') continue
+            if (block.type === 'reasoning') bucket.reasoning += typeof block.text === 'string' ? block.text.length : 0
+            else if (block.type === 'text') bucket.answer += typeof block.text === 'string' ? block.text.length : 0
+            else if (block.type === 'tool-call') bucket.toolCall += typeof block.arguments === 'string' ? block.arguments.length : 0
+          }
+        }
+      }
+    }
+  }
+
+  for (const page of pages) {
+    const chars = charsByPage.get(page)
+    const parts = estimateParts(chars)
+    const peak = Number.isFinite(page.peakTokens) ? page.peakTokens : null
+    if (peak !== null && peak > 0 && parts.total > 0) {
+      const factor = peak / parts.total
+      let running = 0
+      for (const key of TOKEN_PART_KEYS) parts[key] = Math.round(parts[key] * factor)
+      for (const key of TOKEN_PART_KEYS) running += parts[key]
+      parts.total = peak
+      parts.residual = peak - running
+      parts.scaled = true
+    } else {
+      parts.scaled = false
+    }
+    page.partChars = chars
+    page.parts = parts
+  }
+}
+
 function emptyPage(index, fields) {
   return {
     index,
@@ -326,6 +475,10 @@ function emptyPage(index, fields) {
     peakTokens: null,
     turnFrom: null,
     turnTo: null,
+    // Raw character counts per kind, filled in the timeline pass, then turned
+    // into estimated tokens once the window is complete.
+    partChars: null,
+    parts: null,
     // The frame every request in this window carries.
     context: {
       system: { present: false, inherited: true, chars: 0, preview: null },
@@ -600,6 +753,8 @@ export function buildPages(events, options = {}) {
     }
   }
 
+  attachTokenParts(sorted, pages)
+
   // 4. Trim and order.
   for (const page of pages) {
     page.items.sort((a, b) => a.seq - b.seq)
@@ -614,6 +769,11 @@ export function buildPages(events, options = {}) {
       for (let t = page.turnFrom; t <= page.turnTo; t += 1) turns.add(t)
     }
   }
+  for (const page of pages) {
+    if (page.compactionId === null || page.startSeq === null) continue
+    const turn = compactionTurn(sorted, page.startSeq)
+    if (turn !== null) page.compactedAtTurn = turn
+  }
   return {
     totals: {
       pages: pages.length,
@@ -626,5 +786,49 @@ export function buildPages(events, options = {}) {
       droppedItems: dropped,
     },
     pages,
+  }
+}
+
+/**
+ * The number of windows dsh-log-trim already cut out of this session.
+ *
+ * Each history slice's first event declares the original windows it archives:
+ * `{type:'trim-history', windows:[first,last], ...}`. The highest last number
+ * is how many windows precede the current log; 0 when there are no slices.
+ */
+export function historyCutAway(slices) {
+  if (Array.isArray(slices) === false) return 0
+  let highest = 0
+  for (const slice of slices) {
+    if (slice === null || typeof slice !== 'object') continue
+    const windows = Array.isArray(slice.windows) ? slice.windows : []
+    const last = Number(windows[1])
+    if (Number.isSafeInteger(last) && last > highest) highest = last
+  }
+  return highest
+}
+
+/**
+ * Absolute window numbers for the windows still in the current log.
+ *
+ * Window `index` stays the 1-based position inside the current log (rows and
+ * item routes address it), while `number` is the original number a reader sees:
+ * cut window count + index. Totals gain the absolute total.
+ */
+export function withHistoryNumbers(folded, cutAway) {
+  const offset = Number.isSafeInteger(cutAway) && cutAway > 0 ? cutAway : 0
+  const pages = (Array.isArray(folded.pages) ? folded.pages : []).map((page) => ({
+    ...page,
+    number: offset + page.index,
+  }))
+  const totals = folded.totals === null || folded.totals === undefined ? {} : folded.totals
+  return {
+    ...folded,
+    pages,
+    totals: {
+      ...totals,
+      historyWindows: offset,
+      totalWindows: offset + pages.length,
+    },
   }
 }

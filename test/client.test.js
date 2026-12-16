@@ -38,7 +38,9 @@ function loadClient() {
 test('the bundle registers the windows view beside chat and trajectory', async () => {
   const exports = await loadClient()
   assert.equal(typeof exports.apply, 'function')
-  assert.equal(exports.version, '0.5.7')
+  // The bundle must report the package's own version, not a stale copy.
+  const pkg = JSON.parse(await import('node:fs').then((fs) => fs.promises.readFile(new URL('../package.json', import.meta.url), 'utf8')))
+  assert.equal(exports.version, pkg.version)
 
   const registered = []
   const slots = {

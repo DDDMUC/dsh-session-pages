@@ -18,10 +18,18 @@ import {
   windowProjection,
 } from './projection.js'
 import {
+  readTrimHistory,
+  readSliceEvents,
+  sessionDirOf,
+} from './history.js'
+import {
   PLUGIN_ID,
   VERSION,
   ROUTE_PREFIX,
   buildPages,
+  attachTokenParts,
+  withHistoryNumbers,
+  compactionTurn,
   pageHasVisibleDialogue,
   clipText,
   isSessionId,
@@ -84,6 +92,7 @@ function eventsFromLive(session) {
  * is already in memory.
  */
 
+
 /**
  * The optional `dsh-log-trim` ledger: how much log rewriting already happened to
  * this session. Read-only, best-effort, and never a dependency - a missing file
@@ -141,6 +150,9 @@ function stateFromProjection(projection, events, options) {
   const source = folded
     ? projection.pages.slice(1).map((page, index) => ({ ...page, index: index + 1 }))
     : projection.pages
+  // Projection pages carry counters but no token split; compute it from the
+  // events with the same rule the fold uses.
+  attachTokenParts(events === null ? [] : events, source)
   const pages = source.map((page, position) => {
     const context = {}
     if (page.systemChars > 0) {
@@ -206,6 +218,11 @@ function stateFromProjection(projection, events, options) {
       summaryChars: page.summaryChars,
       turnFrom: page.turnFrom,
       turnTo: page.turnTo,
+      parts: page.parts === undefined ? null : page.parts,
+      // The turn the compaction interrupted, when this window opened with one.
+      compactedAtTurn: page.compactionId === null || events === null
+        ? null
+        : compactionTurn(events, page.startSeq),
       steps: page.steps,
       messages: page.messages,
       toolCalls: page.toolCalls,
@@ -387,6 +404,10 @@ export function apply(ctx, config = {}) {
             const folded = projected === undefined
               ? buildPages(events, options)
               : stateFromProjection(projected, events, options)
+            // Slices cut away by dsh-log-trim keep their original window numbers;
+            // the current log therefore starts at #cutAway+1.
+            const history = readTrimHistory(sessionId)
+            const numbered = withHistoryNumbers(folded, history.cutAway)
             sendJson(res, 200, {
               ok: true,
               sessionId,
@@ -394,8 +415,51 @@ export function apply(ctx, config = {}) {
               viewId: 'windows',
               unknownConfig: resolved.unknown,
               trim: readTrimLedger(sessionId),
-              ...folded,
+              history,
+              ...numbered,
             })
+          } catch (error) {
+            failure(res, error)
+          }
+        },
+      }),
+    )
+
+    // The windows dsh-log-trim already cut out, read from its history slices on
+    // demand. DSH does not read these files; the panel shows their summaries so
+    // the numbering ``3..5 of 5`` has the 1..2 it refers to.
+    fiber.effect(() =>
+      webServer.register({
+        kind: 'exact',
+        path: ROUTE_PREFIX + '/history',
+        handler: async (req, res) => {
+          if (guard(req, res) === false) return
+          if (req.method !== 'GET') {
+            sendJson(res, 405, { ok: false, code: 'method', error: 'GET only' })
+            return
+          }
+          try {
+            const params = queryOf(req.url)
+            const sessionId = (params.get('sessionId') || '').trim()
+            if (sessionId === '') throw new HttpError(400, 'invalid', 'sessionId required')
+            if (isSessionId(sessionId) === false) throw new HttpError(400, 'invalid', 'invalid session id')
+            const history = readTrimHistory(sessionId)
+            const dir = sessionDirOf(sessionId)
+            const pages = []
+            if (dir !== null) {
+              for (const slice of history.slices) {
+                const events = readSliceEvents(path.join(dir, slice.file))
+                if (events.length === 0) continue
+                const folded = buildPages(events, resolved.options)
+                const base = Array.isArray(slice.windows) && Number.isFinite(Number(slice.windows[0]))
+                  ? Number(slice.windows[0]) : 1
+                for (const page of folded.pages) {
+                  pages.push({ ...page, number: base + page.index - 1, slice: slice.slice })
+                }
+              }
+            }
+            pages.sort((a, b) => (a.number || 0) - (b.number || 0))
+            sendJson(res, 200, { ok: true, sessionId, pages })
           } catch (error) {
             failure(res, error)
           }

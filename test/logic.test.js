@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import {
   buildPages,
   clipText,
+  historyCutAway,
+  withHistoryNumbers,
   injectionKind,
   isCheckpoint,
   isHumanUserMessage,
@@ -300,4 +302,37 @@ test('a session with no checkpoint is still one window', () => {
   const result = buildPages(events)
   assert.equal(result.pages.length, 1)
   assert.equal(result.totals.pages, 1)
+})
+
+
+// --- log-trim history slices keep the original window numbers ---------------
+
+test('history slices give the current log its absolute window numbers', () => {
+  // h-001 holds original windows 1–2; the current log has three windows, so
+  // they are really #3, #4, #5 and the session has five windows in all.
+  const folded = {
+    pages: [1, 2, 3].map((index) => ({ index, compactionId: 'cmp-' + index })),
+    totals: { pages: 3, steps: 0, messages: 0, peakTokens: null, items: 0 },
+  }
+  const numbered = withHistoryNumbers(folded, 2)
+  assert.deepEqual(numbered.pages.map((p) => p.number), [3, 4, 5])
+  assert.deepEqual(numbered.pages.map((p) => p.index), [1, 2, 3])
+  assert.equal(numbered.totals.totalWindows, 5)
+  assert.equal(numbered.totals.historyWindows, 2)
+  assert.equal(numbered.totals.pages, 3)
+})
+
+test('an untrimmed session has no history and keeps numbering 1..N', () => {
+  assert.equal(historyCutAway([]), 0)
+  assert.equal(historyCutAway(undefined), 0)
+  const folded = buildPages([human(1, 1, 'hello')])
+  const numbered = withHistoryNumbers(folded, 0)
+  assert.deepEqual(numbered.pages.map((p) => p.number), [1])
+  assert.equal(numbered.totals.totalWindows, 1)
+})
+
+test('cut-away count is the highest last-window number across slices', () => {
+  assert.equal(historyCutAway([{ windows: [1, 2] }]), 2)
+  assert.equal(historyCutAway([{ windows: [1, 2] }, { windows: [3, 4] }]), 4)
+  assert.equal(historyCutAway([{ windows: [1, 2] }, { windows: [3, 5] }]), 5)
 })
