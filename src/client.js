@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const react = require('react')
 
     const NS = 'dsh-session-pages'
-    const VERSION = '0.5.9'
+    const VERSION = '0.5.10'
     const ROUTE_PREFIX = '/dsh-session-pages'
     const VIEW_ID = 'windows'
     const VIEW_ORDER = 30
@@ -322,7 +322,7 @@ function jumpToChatTurn(turn, budgetMs = 30000) {
 /* ---- one window --------------------------------------------------------- */
 .dspsp-page{border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));border-radius:10px;background:var(--dsw-alias-bg-layer-1,transparent);overflow:hidden}
 .dspsp-badge{display:inline-flex;align-items:center;margin-left:6px}
-.dspsp-badge-text{font-size:11px;line-height:16px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.14));color:var(--dsw-alias-label-secondary,rgba(80,80,80,.9));font-variant-numeric:tabular-nums;white-space:nowrap}
+.dspsp-badge-text{font-size:11px;line-height:16px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.14));color:var(--dsw-alias-label-primary,inherit);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dspsp-split{padding:2px 14px 6px}
 .dspsp-split-bar{display:flex;height:5px;border-radius:3px;overflow:hidden;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.16))}
 .dspsp-split-seg{display:block;height:100%}
@@ -1271,7 +1271,9 @@ function jumpToChatTurn(turn, budgetMs = 30000) {
           {
             name: 'conversation.session.header.utilities',
             id: 'session-pages-badge',
-            order: -10,
+            // -10 is taken by the built-in session-panel toggle; a tie would be
+            // broken by registration order, so keep a strictly smaller value.
+            order: -20,
             locale: NS,
             inject: (sessionId) => ({ controllerFor, sessionId }),
           },

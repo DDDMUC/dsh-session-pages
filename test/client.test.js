@@ -66,3 +66,22 @@ test('counts are formatted the way the header expects', async () => {
   assert.equal(exports.__test.formatCount(800355), '80.0万')
   assert.equal(exports.__test.formatText('第 {n} 窗', { n: 2 }), '第 2 窗')
 })
+
+test('the header badge has a strict order below the built-in session panel (-10)', async () => {
+  const exports = await loadClient()
+  const registered = []
+  const slots = {
+    inject: (name, fn) => fn(),
+    register: (def, component) => {
+      registered.push({ def, component })
+      return def
+    },
+  }
+  exports.__test.registerHeaderBadge(slots, () => ({}), (key) => key)
+  assert.equal(registered.length, 1)
+  assert.equal(registered[0].def.name, 'conversation.session.header.utilities')
+  assert.equal(registered[0].def.id, 'session-pages-badge')
+  // A tie with the built-in -10 is broken by registration order, so the badge
+  // would jump between reloads. It must be strictly smaller.
+  assert.ok(registered[0].def.order < -10, 'badge order must beat the -10 built-in')
+})
